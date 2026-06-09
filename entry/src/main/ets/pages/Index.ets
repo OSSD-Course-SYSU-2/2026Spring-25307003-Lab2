@@ -1,7 +1,7 @@
 import { promptAction } from '@kit.ArkUI';
 import { window } from '@kit.ArkUI';
 
-const SHUFFLE_MOVES = 200;
+const BASE_SHUFFLE_MOVES = 200;
 
 interface Position {
   row: number;
@@ -38,25 +38,21 @@ struct HuarongGame {
   @State clickedCol: number = -1;
   @State refreshKey: number = 0;
   @State gameStarted: boolean = false;
-  @State containerWidth: number = 0;          // 棋盘容器实际宽度
-  private boardPadding: number = 20;           // 内边距
-  private cellMargin: number = 4;              // 格子外边距
-  private maxBoardWidth: number = 600;         // 棋盘最大宽度限制（vp）
+  @State containerWidth: number = 0;
+  @State containerHeight: number = 0;
 
   aboutToAppear(): void {
     this.startNewGame();
-    // 监听窗口大小变化，实现横竖屏自适应
     window.getLastWindow(getContext(this)).then((win) => {
       win.on('windowSizeChange', () => {
-        // 窗口大小改变时，强制刷新 containerWidth（将在下一次 layout 中通过 onAreaChange 更新）
         this.containerWidth = 0;
+        this.containerHeight = 0;
       });
     });
   }
 
   aboutToDisappear(): void {
     if (this.timerId !== -1) clearInterval(this.timerId);
-    // 移除窗口监听（可选，但组件销毁时自动清理）
   }
 
   setBoardSize(size: number): void {
@@ -94,7 +90,8 @@ struct HuarongGame {
     }
     let newBoard = getInitialBoard(this.boardSize);
     let emptyPos = this.findEmptyPosition(newBoard);
-    for (let i = 0; i < SHUFFLE_MOVES; i++) {
+    const shuffleMoves = BASE_SHUFFLE_MOVES * (this.boardSize / 3);
+    for (let i = 0; i < shuffleMoves; i++) {
       const neighbors = this.getMovableNeighbors(emptyPos.row, emptyPos.col, newBoard);
       if (neighbors.length > 0) {
         const rand = neighbors[Math.floor(Math.random() * neighbors.length)];
@@ -162,22 +159,37 @@ struct HuarongGame {
     this.tryMove(row, col);
   }
 
-  // 计算每个格子的宽度（限制最大棋盘宽度）
-  getCellWidth(): number {
-    if (this.containerWidth === 0) return 80;
-    // 棋盘实际使用的宽度 = min(容器宽度, 最大宽度)
-    const boardWidth = Math.min(this.containerWidth, this.maxBoardWidth);
-    const available = boardWidth - this.boardPadding * 2;
-    let cellW = available / this.boardSize - 2 * this.cellMargin;
-    if (cellW < 50) cellW = 50;
-    return cellW;
+  // 动态内边距和外边距
+  private getBoardPadding(): number {
+    if (this.boardSize >= 7) return 12;
+    return 20;
+  }
+
+  private getCellMargin(): number {
+    if (this.boardSize >= 7) return 2;
+    return 4;
+  }
+
+  // 核心：同时考虑宽度和高度计算格子尺寸
+  getCellSize(): number {
+    if (this.containerWidth === 0 || this.containerHeight === 0) return 70;
+    const boardPadding = this.getBoardPadding();
+    const cellMargin = this.getCellMargin();
+    // 横向可用空间
+    const widthAvailable = this.containerWidth - boardPadding * 2;
+    let cellByWidth = (widthAvailable - (this.boardSize - 1) * cellMargin * 2) / this.boardSize;
+    // 纵向可用空间（棋盘容器占据剩余高度，需要减去顶部栏和难度行的高度，但这里我们直接使用传入的容器高度）
+    const heightAvailable = this.containerHeight;
+    let cellByHeight = (heightAvailable - (this.boardSize - 1) * cellMargin * 2) / this.boardSize;
+    let cell = Math.min(cellByWidth, cellByHeight);
+    if (cell < 30) cell = 30;
+    return cell;
   }
 
   getFontSize(): number {
-    return Math.max(16, this.getCellWidth() * 0.35);
+    return Math.max(14, this.getCellSize() * 0.35);
   }
 
-  // 辅助方法（供 @Builder 内部调用）
   getCellText(row: number, col: number): string {
     const v = this.board[row][col];
     return v === 0 ? '' : v.toString();
@@ -192,19 +204,18 @@ struct HuarongGame {
     return (this.clickedRow === row && this.clickedCol === col) ? 0.9 : 1;
   }
 
-  // 单个格子 @Builder
   @Builder
   Cell(row: number, col: number) {
     Text(this.getCellText(row, col))
-      .width(this.getCellWidth())
-      .height(this.getCellWidth())
+      .width(this.getCellSize())
+      .height(this.getCellSize())
       .backgroundColor(this.getCellBg(row, col))
       .fontColor(this.getCellColor(row, col))
       .fontSize(this.getFontSize())
       .fontWeight(FontWeight.Bold)
       .textAlign(TextAlign.Center)
       .borderRadius(12)
-      .margin(this.cellMargin)
+      .margin(this.getCellMargin())
       .scale({
         x: this.getCellScale(row, col),
         y: this.getCellScale(row, col)
@@ -216,74 +227,112 @@ struct HuarongGame {
   }
 
   build() {
-    Scroll() {
-      Column() {
-        // 顶部信息栏
-        Row() {
-          Text(`步数: ${this.moveCount}`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
-          Text(`用时: ${this.timer} s`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
-          Button('重置').fontSize(20).layoutWeight(1).height(40).backgroundColor('#FF9800')
-            .onClick(() => this.startNewGame())
-        }
-        .width('100%').padding(12).justifyContent(FlexAlign.SpaceEvenly)
-
-        // 难度选择
-        Row() {
-          Text('难度：').fontSize(18).margin({ right: 10 })
-          Radio({ value: '3', group: 'sizeGroup' }).checked(this.boardSize===3)
-            .onChange((c: boolean) => { if(c) this.setBoardSize(3); })
-          Text('3x3').fontSize(16).margin({ right: 20 })
-          Radio({ value: '4', group: 'sizeGroup' }).checked(this.boardSize===4)
-            .onChange((c: boolean) => { if(c) this.setBoardSize(4); })
-          Text('4x4').fontSize(16).margin({ right: 20 })
-          Radio({ value: '5', group: 'sizeGroup' }).checked(this.boardSize===5)
-            .onChange((c: boolean) => { if(c) this.setBoardSize(5); })
-          Text('5x5').fontSize(16)
-        }
-        .width('100%').padding(8).justifyContent(FlexAlign.Center)
-
-        // 棋盘容器（居中，限制最大宽度）
-        Column() {
-          if (this.boardSize === 3) {
-            Column() {
-              Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); }.justifyContent(FlexAlign.Center)
-            }
-          } else if (this.boardSize === 4) {
-            Column() {
-              Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); }.justifyContent(FlexAlign.Center)
-            }
-          } else {
-            Column() {
-              Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); this.Cell(0,4); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); this.Cell(1,4); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); this.Cell(2,4); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); this.Cell(3,4); }.justifyContent(FlexAlign.Center)
-              Row() { this.Cell(4,0); this.Cell(4,1); this.Cell(4,2); this.Cell(4,3); this.Cell(4,4); }.justifyContent(FlexAlign.Center)
-            }
-          }
-        }
-        .width('100%')
-        .backgroundColor('#FAFAFA')
-        .borderRadius(20)
-        .padding(this.boardPadding)
-        .key(this.refreshKey.toString())
-        .margin({ top: 10, bottom: 20 })
-        .alignItems(HorizontalAlign.Center)
-        .onAreaChange((_: Area, newArea: Area) => {
-          if (newArea.width && Math.abs(this.containerWidth - (newArea.width as number)) > 1) {
-            this.containerWidth = newArea.width as number;
-          }
-        })
+    Column() {
+      // 顶部信息栏（固定高度）
+      Row() {
+        Text(`步数: ${this.moveCount}`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
+        Text(`用时: ${this.timer} s`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
+        Button('重置').fontSize(20).layoutWeight(1).height(40).backgroundColor('#FF9800')
+          .onClick(() => this.startNewGame())
       }
+      .width('100%').padding(12).justifyContent(FlexAlign.SpaceEvenly)
+
+      // 难度选择行（固定高度）
+      Row() {
+        Text(`难度：${this.boardSize}x${this.boardSize}`).fontSize(18).margin({ right: 10 })
+        Slider({
+          value: this.boardSize,
+          min: 2,
+          max: 8,
+          step: 1
+        })
+          .layoutWeight(1)
+          .onChange((val: number) => {
+            this.setBoardSize(val);
+          })
+        Text('2-8').fontSize(14).margin({ left: 10 })
+      }
+      .width('90%').padding(8).justifyContent(FlexAlign.Center)
+
+      // 棋盘容器：占据剩余所有空间，并确保不溢出
+      Column() {
+        if (this.boardSize === 2) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); }.justifyContent(FlexAlign.Center)
+          }
+        } else if (this.boardSize === 3) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); }.justifyContent(FlexAlign.Center)
+          }
+        } else if (this.boardSize === 4) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); }.justifyContent(FlexAlign.Center)
+          }
+        } else if (this.boardSize === 5) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); this.Cell(0,4); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); this.Cell(1,4); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); this.Cell(2,4); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); this.Cell(3,4); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(4,0); this.Cell(4,1); this.Cell(4,2); this.Cell(4,3); this.Cell(4,4); }.justifyContent(FlexAlign.Center)
+          }
+        } else if (this.boardSize === 6) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); this.Cell(0,4); this.Cell(0,5); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); this.Cell(1,4); this.Cell(1,5); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); this.Cell(2,4); this.Cell(2,5); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); this.Cell(3,4); this.Cell(3,5); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(4,0); this.Cell(4,1); this.Cell(4,2); this.Cell(4,3); this.Cell(4,4); this.Cell(4,5); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(5,0); this.Cell(5,1); this.Cell(5,2); this.Cell(5,3); this.Cell(5,4); this.Cell(5,5); }.justifyContent(FlexAlign.Center)
+          }
+        } else if (this.boardSize === 7) {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); this.Cell(0,4); this.Cell(0,5); this.Cell(0,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); this.Cell(1,4); this.Cell(1,5); this.Cell(1,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); this.Cell(2,4); this.Cell(2,5); this.Cell(2,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); this.Cell(3,4); this.Cell(3,5); this.Cell(3,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(4,0); this.Cell(4,1); this.Cell(4,2); this.Cell(4,3); this.Cell(4,4); this.Cell(4,5); this.Cell(4,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(5,0); this.Cell(5,1); this.Cell(5,2); this.Cell(5,3); this.Cell(5,4); this.Cell(5,5); this.Cell(5,6); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(6,0); this.Cell(6,1); this.Cell(6,2); this.Cell(6,3); this.Cell(6,4); this.Cell(6,5); this.Cell(6,6); }.justifyContent(FlexAlign.Center)
+          }
+        } else {
+          Column() {
+            Row() { this.Cell(0,0); this.Cell(0,1); this.Cell(0,2); this.Cell(0,3); this.Cell(0,4); this.Cell(0,5); this.Cell(0,6); this.Cell(0,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(1,0); this.Cell(1,1); this.Cell(1,2); this.Cell(1,3); this.Cell(1,4); this.Cell(1,5); this.Cell(1,6); this.Cell(1,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(2,0); this.Cell(2,1); this.Cell(2,2); this.Cell(2,3); this.Cell(2,4); this.Cell(2,5); this.Cell(2,6); this.Cell(2,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(3,0); this.Cell(3,1); this.Cell(3,2); this.Cell(3,3); this.Cell(3,4); this.Cell(3,5); this.Cell(3,6); this.Cell(3,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(4,0); this.Cell(4,1); this.Cell(4,2); this.Cell(4,3); this.Cell(4,4); this.Cell(4,5); this.Cell(4,6); this.Cell(4,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(5,0); this.Cell(5,1); this.Cell(5,2); this.Cell(5,3); this.Cell(5,4); this.Cell(5,5); this.Cell(5,6); this.Cell(5,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(6,0); this.Cell(6,1); this.Cell(6,2); this.Cell(6,3); this.Cell(6,4); this.Cell(6,5); this.Cell(6,6); this.Cell(6,7); }.justifyContent(FlexAlign.Center)
+            Row() { this.Cell(7,0); this.Cell(7,1); this.Cell(7,2); this.Cell(7,3); this.Cell(7,4); this.Cell(7,5); this.Cell(7,6); this.Cell(7,7); }.justifyContent(FlexAlign.Center)
+          }
+        }
+      }
+      .layoutWeight(1)               // 占据剩余所有高度
       .width('100%')
+      .backgroundColor('#FAFAFA')
+      .borderRadius(20)
+      .padding(this.getBoardPadding())
+      .key(this.refreshKey.toString())
+      .margin({ top: 10, bottom: 10 })
+      .alignItems(HorizontalAlign.Center)
+      .onAreaChange((_: Area, newArea: Area) => {
+        if (newArea.width && Math.abs(this.containerWidth - (newArea.width as number)) > 1) {
+          this.containerWidth = newArea.width as number;
+        }
+        if (newArea.height && Math.abs(this.containerHeight - (newArea.height as number)) > 1) {
+          this.containerHeight = newArea.height as number;
+        }
+      })
     }
+    .height('100%')
+    .width('100%')
     .backgroundColor('#F5F5F5')
-    .scrollBar(BarState.Auto)
-    .edgeEffect(EdgeEffect.Spring)
   }
 }
