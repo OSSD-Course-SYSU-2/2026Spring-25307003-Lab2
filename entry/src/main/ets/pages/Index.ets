@@ -1,3 +1,4 @@
+// entry/src/main/ets/pages/Index.ets
 import { promptAction } from '@kit.ArkUI';
 import { window } from '@kit.ArkUI';
 
@@ -41,14 +42,84 @@ struct HuarongGame {
   @State containerWidth: number = 0;
   @State containerHeight: number = 0;
 
+  // ---------- 自由流转同步方法 ----------
+  syncGameStateToAppStorage(): void {
+    AppStorage.setOrCreate('gameBoardSize', this.boardSize);
+    AppStorage.setOrCreate('gameBoard', this.board);
+    AppStorage.setOrCreate('gameMoveCount', this.moveCount);
+    AppStorage.setOrCreate('gameTimer', this.timer);
+    AppStorage.setOrCreate('gameStartTime', this.startTime);
+    AppStorage.setOrCreate('gameWon', this.gameWon);
+    AppStorage.setOrCreate('gameStarted', this.gameStarted);
+  }
+
   aboutToAppear(): void {
+    // 检测是否从自由流转恢复
+    const isFromContinuation = AppStorage.get<boolean>('isFromContinuation');
+    if (isFromContinuation) {
+      // 使用 ?? 提供默认值，防止 undefined
+      const boardSize = AppStorage.get<number>('continueBoardSize') ?? 0;
+      const board = AppStorage.get<number[][]>('continueBoard');
+      const moveCount = AppStorage.get<number>('continueMoveCount') ?? 0;
+      const timer = AppStorage.get<number>('continueTimer') ?? 0;
+      const startTime = AppStorage.get<number>('continueStartTime') ?? 0;
+      const gameWon = AppStorage.get<boolean>('continueGameWon') ?? false;
+      const gameStarted = AppStorage.get<boolean>('continueGameStarted') ?? false;
+
+      // 检查 board 是否有效
+      if (board && board.length > 0 && boardSize > 0) {
+        // 恢复状态
+        this.boardSize = boardSize;
+        this.board = board;
+        this.moveCount = moveCount;
+        this.timer = timer;
+        this.startTime = startTime;
+        this.gameWon = gameWon;
+        this.gameStarted = gameStarted;
+
+        // 如果游戏已开始且未胜利，重新启动计时器
+        if (this.gameStarted && !this.gameWon && this.startTime > 0) {
+          if (this.timerId !== -1) clearInterval(this.timerId);
+          this.timerId = setInterval(() => {
+            this.timer = Math.floor((Date.now() - this.startTime) / 1000);
+          }, 1000);
+        }
+
+        // 强制刷新UI
+        this.refreshKey++;
+
+        // 清理恢复标志
+        AppStorage.delete('isFromContinuation');
+        AppStorage.delete('continueBoardSize');
+        AppStorage.delete('continueBoard');
+        AppStorage.delete('continueMoveCount');
+        AppStorage.delete('continueTimer');
+        AppStorage.delete('continueStartTime');
+        AppStorage.delete('continueGameWon');
+        AppStorage.delete('continueGameStarted');
+
+        // 同步当前状态到AppStorage（供后续流转使用）
+        this.syncGameStateToAppStorage();
+        return;
+      }
+    }
+
+    // 没有流转数据，正常开始新游戏
     this.startNewGame();
-    window.getLastWindow(getContext(this)).then((win) => {
-      win.on('windowSizeChange', () => {
-        this.containerWidth = 0;
-        this.containerHeight = 0;
+
+    // 监听窗口大小变化（适配横竖屏），使用 try-catch 捕获异常
+    try {
+      window.getLastWindow(getContext(this)).then((win) => {
+        win.on('windowSizeChange', () => {
+          this.containerWidth = 0;
+          this.containerHeight = 0;
+        });
+      }).catch((err: Error) => {
+        console.error('Failed to get window for size change listener', err);
       });
-    });
+    } catch (err) {
+      console.error('Failed to set window size change listener', err);
+    }
   }
 
   aboutToDisappear(): void {
@@ -109,6 +180,9 @@ struct HuarongGame {
     this.timer = 0;
     this.clickedRow = -1;
     this.clickedCol = -1;
+
+    // 同步新游戏状态到AppStorage
+    this.syncGameStateToAppStorage();
   }
 
   tryMove(row: number, col: number): void {
@@ -131,9 +205,14 @@ struct HuarongGame {
     this.moveCount++;
     this.refreshKey++;
 
+    // 同步状态（每次移动后）
+    this.syncGameStateToAppStorage();
+
     if (this.checkWin(this.board)) {
       this.gameWon = true;
       if (this.timerId !== -1) clearInterval(this.timerId);
+      // 胜利后同步一次
+      this.syncGameStateToAppStorage();
       promptAction.showDialog({
         title: '胜利',
         message: `步数:${this.moveCount} 用时:${this.timer}秒`,
@@ -159,7 +238,7 @@ struct HuarongGame {
     this.tryMove(row, col);
   }
 
-  // 动态内边距和外边距
+  // ---------- 自适应尺寸相关 ----------
   private getBoardPadding(): number {
     if (this.boardSize >= 7) return 12;
     return 20;
@@ -170,7 +249,6 @@ struct HuarongGame {
     return 4;
   }
 
-  // 核心：同时考虑宽度和高度计算格子尺寸
   getCellSize(): number {
     if (this.containerWidth === 0 || this.containerHeight === 0) return 70;
     const boardPadding = this.getBoardPadding();
@@ -178,7 +256,7 @@ struct HuarongGame {
     // 横向可用空间
     const widthAvailable = this.containerWidth - boardPadding * 2;
     let cellByWidth = (widthAvailable - (this.boardSize - 1) * cellMargin * 2) / this.boardSize;
-    // 纵向可用空间（棋盘容器占据剩余高度，需要减去顶部栏和难度行的高度，但这里我们直接使用传入的容器高度）
+    // 纵向可用空间
     const heightAvailable = this.containerHeight;
     let cellByHeight = (heightAvailable - (this.boardSize - 1) * cellMargin * 2) / this.boardSize;
     let cell = Math.min(cellByWidth, cellByHeight);
@@ -228,7 +306,7 @@ struct HuarongGame {
 
   build() {
     Column() {
-      // 顶部信息栏（固定高度）
+      // 顶部信息栏
       Row() {
         Text(`步数: ${this.moveCount}`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
         Text(`用时: ${this.timer} s`).fontSize(24).layoutWeight(1).textAlign(TextAlign.Center)
@@ -237,7 +315,7 @@ struct HuarongGame {
       }
       .width('100%').padding(12).justifyContent(FlexAlign.SpaceEvenly)
 
-      // 难度选择行（固定高度）
+      // 难度选择
       Row() {
         Text(`难度：${this.boardSize}x${this.boardSize}`).fontSize(18).margin({ right: 10 })
         Slider({
@@ -254,7 +332,7 @@ struct HuarongGame {
       }
       .width('90%').padding(8).justifyContent(FlexAlign.Center)
 
-      // 棋盘容器：占据剩余所有空间，并确保不溢出
+      // 棋盘容器
       Column() {
         if (this.boardSize === 2) {
           Column() {
@@ -314,7 +392,7 @@ struct HuarongGame {
           }
         }
       }
-      .layoutWeight(1)               // 占据剩余所有高度
+      .layoutWeight(1)
       .width('100%')
       .backgroundColor('#FAFAFA')
       .borderRadius(20)
